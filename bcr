@@ -1,0 +1,258 @@
+import random
+from collections import deque, Counter
+
+# -----------------------------
+# Baccarat CLI Simulator (study/learning use only)
+# Rules: 8-deck shoe (configurable), standard third-card rules, banker 5% commission
+# Bets: Player, Banker, Tie. Payouts: P=1:1, B=0.95:1, T=8:1; non-bet outcomes push.
+# -----------------------------
+
+RANKS = ['A','2','3','4','5','6','7','8','9','10','J','Q','K']
+VALUES = {**{str(i): i for i in range(2,10)}, 'A':1, '10':0, 'J':0, 'Q':0, 'K':0}
+SUITS = ['♣','♦','♥','♠']
+
+def card_value(card):
+    # card: like 'A♣', '10♦', 'K♥'
+    rank = card[:-1] if card[-1] in SUITS else card
+    return VALUES[rank]
+
+def hand_total(cards):
+    return sum(card_value(c) for c in cards) % 10
+
+def make_deck():
+    deck = []
+    for r in RANKS:
+        for s in SUITS:
+            deck.append(f"{r}{s}")
+    return deck
+
+class Shoe:
+    def __init__(self, decks=8, shuffle=True, rng=None):
+        self.decks = decks
+        self.rng = rng or random.Random()
+        self.cards = deque()
+        self._build(shuffle)
+
+    def _build(self, do_shuffle):
+        all_cards = make_deck() * self.decks
+        if do_shuffle:
+            self.rng.shuffle(all_cards)
+        self.cards = deque(all_cards)
+
+    def draw(self):
+        if len(self.cards) == 0:
+            self._build(True)
+        return self.cards.popleft()
+
+    def remaining(self):
+        return len(self.cards)
+
+    def maybe_reshuffle(self, threshold_ratio=0.15):
+        if self.remaining() < int(52*self.decks*threshold_ratio):
+            self._build(True)
+
+def is_natural(p_cards, b_cards):
+    p = hand_total(p_cards)
+    b = hand_total(b_cards)
+    return (p in (8,9)) or (b in (8,9))
+
+def banker_draws(b_total, player_third):
+    # Banker drawing rules when Player took third card
+    # Return True if banker should draw a third card
+    if b_total <= 2:
+        return True
+    if b_total == 3:
+        return player_third != 8
+    if b_total == 4:
+        return player_third in (2,3,4,5,6,7)
+    if b_total == 5:
+        return player_third in (4,5,6,7)
+    if b_total == 6:
+        return player_third in (6,7)
+    return False  # 7 stands; 8-9 handled as naturals earlier
+
+def deal_hand(shoe: Shoe):
+    # Initial deal
+    player = [shoe.draw(), shoe.draw()]
+    banker = [shoe.draw(), shoe.draw()]
+
+    # Natural check
+    if is_natural(player, banker):
+        return player, banker
+
+    # Player action
+    p_total = hand_total(player)
+    player_third_val = None
+    if p_total <= 5:
+        card = shoe.draw()
+        player.append(card)
+        player_third_val = card_value(card)
+
+    # Banker action
+    b_total = hand_total(banker)
+    if player_third_val is None:
+        # Player stood on 6 or 7 -> Banker draws on 0-5
+        if b_total <= 5:
+            banker.append(shoe.draw())
+    else:
+        if banker_draws(b_total, player_third_val):
+            banker.append(shoe.draw())
+
+    return player, banker
+
+def settle(bet_side, stake, player, banker, commission=0.05):
+    pt = hand_total(player)
+    bt = hand_total(banker)
+    if pt > bt:
+        winner = 'PLAYER'
+    elif bt > pt:
+        winner = 'BANKER'
+    else:
+        winner = 'TIE'
+
+    delta = 0.0
+    if bet_side == 'P':
+        if winner == 'PLAYER':
+            delta = stake  # +1:1 profit
+        elif winner == 'TIE':
+            delta = 0.0   # push
+        else:
+            delta = -stake
+    elif bet_side == 'B':
+        if winner == 'BANKER':
+            delta = stake * (1 - commission)  # 0.95:1 typical
+        elif winner == 'TIE':
+            delta = 0.0
+        else:
+            delta = -stake
+    elif bet_side == 'T':
+        if winner == 'TIE':
+            delta = stake * 8
+        else:
+            delta = -stake
+    else:
+        raise ValueError("Invalid bet side")
+
+    return winner, delta
+
+def pretty(cards):
+    return ' '.join(cards) + f"  (total {hand_total(cards)})"
+
+def prompt_choice(prompt, choices):
+    while True:
+        ans = input(prompt).strip().upper()
+        if ans in choices:
+            return ans
+        print(f"Chọn không hợp lệ. Hãy chọn {', '.join(choices)}.")
+
+def prompt_float(prompt, minv, maxv):
+    while True:
+        try:
+            v = float(input(prompt).strip())
+            if minv <= v <= maxv:
+                return v
+        except Exception:
+            pass
+        print(f"Nhập số trong khoảng [{minv}, {maxv}]")
+
+def simulate_n(shoe_decks=8, n=10000, rng_seed=42):
+    rng = random.Random(rng_seed)
+    shoe = Shoe(decks=shoe_decks, rng=rng)
+    outcomes = Counter()
+    for _ in range(n):
+        p,b = deal_hand(shoe)
+        pt, bt = hand_total(p), hand_total(b)
+        if pt>bt: outcomes['P'] += 1
+        elif bt>pt: outcomes['B'] += 1
+        else: outcomes['T'] += 1
+        shoe.maybe_reshuffle()
+    # House edge if always betting specific side (ignoring table limits)
+    # Expected profit per 1 unit bet
+    p_win = outcomes['P']/n
+    b_win = outcomes['B']/n
+    t_win = outcomes['T']/n
+    ev_player = p_win*1 + t_win*0 + (1 - p_win - t_win)*(-1)
+    ev_banker = b_win*0.95 + t_win*0 + (1 - b_win - t_win)*(-1)
+    ev_tie = t_win*8 + (1 - t_win)*(-1)
+    return outcomes, {'Player':ev_player, 'Banker':ev_banker, 'Tie':ev_tie}
+
+def main():
+    print("=== Baccarat CLI (học tập) ===")
+    decks = 8
+    try:
+        decks_in = input("Số bộ bài trong shoe? [mặc định 8]: ").strip()
+        if decks_in:
+            decks = max(1, int(decks_in))
+    except:
+        decks = 8
+
+    rng_seed_in = input("Seed ngẫu nhiên (để trống = random): ").strip()
+    rng = random.Random() if rng_seed_in=="" else random.Random(int(rng_seed_in))
+
+    shoe = Shoe(decks=decks, rng=rng)
+
+    bankroll = 1000.0
+    print(f"Vốn khởi điểm: {bankroll:.2f} đơn vị")
+    commission = 0.05
+
+    while True:
+        shoe.maybe_reshuffle()
+        print("\n--- Menu ---")
+        print("1) Chơi 1 ván")
+        print("2) Mô phỏng nhanh N ván (tính EV)")
+        print("3) Xem số bài còn lại")
+        print("4) Reset shoe")
+        print("5) Thoát")
+        cmd = input("Chọn: ").strip()
+
+        if cmd == '1':
+            print(f"Vốn hiện tại: {bankroll:.2f}")
+            side = prompt_choice("Cược (P=Player, B=Banker, T=Tie): ", {'P','B','T'})
+            stake = prompt_float("Mức cược: ", 1, bankroll if bankroll>0 else 1)
+
+            player, banker = deal_hand(shoe)
+            print(f"Player: {pretty(player)}")
+            print(f"Banker: {pretty(banker)}")
+
+            winner, delta = settle(side, stake, player, banker, commission=commission)
+            bankroll += delta
+            print(f"Kết quả: {winner}")
+            if delta >= 0:
+                print(f"Thắng: +{delta:.2f} | Vốn: {bankroll:.2f}")
+            else:
+                print(f"Thua: {delta:.2f} | Vốn: {bankroll:.2f}")
+
+            if bankroll <= 0:
+                print("Hết vốn. Reset về 1000.")
+                bankroll = 1000.0
+
+        elif cmd == '2':
+            try:
+                n = int(input("Số ván mô phỏng (ví dụ 50000): ").strip())
+            except:
+                n = 10000
+            outcomes, evs = simulate_n(shoe_decks=decks, n=n, rng_seed=rng.randint(1,10**9))
+            total = sum(outcomes.values())
+            print(f"Kết quả {total} ván:")
+            for k in ['P','B','T']:
+                print(f"  {k}: {outcomes[k]} ({outcomes[k]/total*100:.2f}%)")
+            print("EV (lợi nhuận kỳ vọng khi luôn cược 1 đơn vị):")
+            for k,v in evs.items():
+                edge = v*100
+                print(f"  {k}: {v:+.5f} ({edge:+.3f}%)")
+
+        elif cmd == '3':
+            print(f"Bài còn lại trong shoe: {shoe.remaining()}")
+
+        elif cmd == '4':
+            shoe._build(True)
+            print("Đã xáo lại shoe.")
+
+        elif cmd == '5':
+            print("Tạm biệt! Dùng mô phỏng có trách nhiệm nhé.")
+            break
+        else:
+            print("Lựa chọn không hợp lệ.")
+
+if __name__ == "__main__":
+    main()
